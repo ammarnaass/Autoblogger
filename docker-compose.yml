@@ -1,0 +1,81 @@
+version: '3.8'
+
+services:
+  # Frontend (React)
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      - VITE_API_URL=http://localhost:3001/api
+    volumes:
+      - ./frontend/src:/app/src
+    command: npm run dev
+
+  # Backend (Node.js/Express)
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    ports:
+      - "3001:3001"
+    environment:
+      - NODE_ENV=development
+      - PORT=3001
+      - JWT_SECRET=dev-secret-key
+      - MONGO_URI=mongodb://mongo:27017/news-aggregator
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - BLOGGER_API_KEY=${BLOGGER_API_KEY}
+      - BLOGGER_BLOG_ID=${BLOGGER_BLOG_ID}
+      - ADMIN_TOKEN=dev-admin-token
+      - N8N_WEBHOOK_URL=http://n8n:5678/webhook
+    depends_on:
+      - mongo
+    volumes:
+      - ./backend/src:/app/src
+    command: npm run dev
+
+  # MongoDB Database
+  mongo:
+    image: mongo:latest
+    ports:
+      - "27017:27017"
+    environment:
+      - MONGO_INITDB_ROOT_USERNAME=admin
+      - MONGO_INITDB_ROOT_PASSWORD=password
+      - MONGO_INITDB_DATABASE=news-aggregator
+    volumes:
+      - mongo_data:/data/db
+
+  # n8n Workflow Engine
+  n8n:
+    image: n8nio/n8n:latest
+    ports:
+      - "5678:5678"
+    environment:
+      - DB_TYPE=sqlite
+      - N8N_BASIC_AUTH_ACTIVE=true
+      - N8N_BASIC_AUTH_USER=admin
+      - N8N_BASIC_AUTH_PASSWORD=admin123
+    volumes:
+      - n8n_data:/home/node/.n8n
+    command: n8n start
+
+  # Redis (Optional - for caching)
+  redis:
+    image: redis:latest
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+
+volumes:
+  mongo_data:
+  n8n_data:
+  redis_data:
+
+networks:
+  default:
+    name: news-aggregator-network

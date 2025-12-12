@@ -1,0 +1,162 @@
+{
+  "name": "News Aggregator - Complete Workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "type": "minutes",
+              "value": 30
+            }
+          ]
+        }
+      },
+      "id": "Scheduler",
+      "name": "Scheduler",
+      "type": "n8n-nodes-base.interval",
+      "typeVersion": 1,
+      "position": [
+        250,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "feedUrls": "=[\n  \"https://www.theverge.com/rss/index.xml\",\n  \"https://news.ycombinator.com/rss\",\n  \"https://www.techcrunch.com/feed/\",\n  \"https://feeds.arstechnica.com/arstechnica/index\"\n]"
+      },
+      "id": "Read_RSS_Feeds",
+      "name": "Read RSS Feeds",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1,
+      "position": [
+        500,
+        300
+      ],
+      "credentials": {}
+    },
+    {
+      "parameters": {
+        "jsCode": "// Clean HTML and extract text\nreturn items.map(item => {\n  let content = item.contentSnippet || item.description || '';\n  \n  // Remove HTML tags\n  content = content.replace(/<[^>]*>/g, '');\n  \n  // Remove scripts\n  content = content.replace(/<script\\b[^<]*(?:(?!<\\/script>)<[^<]*)*<\\/script>/gi, '');\n  \n  // Decode HTML entities\n  const textarea = document.createElement('textarea');\n  textarea.innerHTML = content;\n  content = textarea.value;\n  \n  // Clean up extra whitespace\n  content = content.trim().replace(/\\s+/g, ' ');\n  \n  return {\n    ...item,\n    cleanContent: content,\n    cleanedAt: new Date().toISOString()\n  };\n});"
+      },
+      "id": "Clean_HTML",
+      "name": "Clean HTML",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        750,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Check for duplicates based on title and link\nconst seenTitles = new Set();\nconst seenLinks = new Set();\nconst duplicates = [];\n\nconst unique = items.filter(item => {\n  const titleHash = item.title?.toLowerCase().trim();\n  const linkHash = item.link?.toLowerCase().trim();\n  \n  if (seenTitles.has(titleHash) || seenLinks.has(linkHash)) {\n    duplicates.push(item);\n    return false;\n  }\n  \n  seenTitles.add(titleHash);\n  seenLinks.add(linkHash);\n  return true;\n});\n\nreturn unique.map(item => ({\n  ...item,\n  isDuplicate: false\n}));"
+      },
+      "id": "Duplicate_Checker",
+      "name": "Duplicate Checker",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        1000,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=`https://api.openai.com/v1/chat/completions`",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=`Bearer ${$env.OPENAI_API_KEY}`"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "bodyParametersUi": "json",
+        "body": "{\n  \"model\": \"gpt-3.5-turbo\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a professional tech news editor. Rewrite news articles in a professional, smooth style while preserving all important information. Remove unnecessary details. Add SEO-optimized title, meta description, engaging introduction, article summary, improved keywords, human-like writing, ensure maximum 20% similarity to source, and avoid biased language. Response in JSON format with fields: title, metaDescription, introduction, content, summary, keywords.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"=`Rewrite this tech news article:\\n\\nTitle: ${item.title}\\n\\nOriginal Content:\\n${item.cleanContent}\\n\\nProvide response as JSON.\"\n    }\n  ],\n  \"temperature\": 0.7,\n  \"max_tokens\": 1500\n}"
+      },
+      "id": "AI_Rewriting",
+      "name": "AI Rewriting (OpenAI)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1250,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse AI response and prepare draft\nreturn items.map((item, index) => {\n  let aiResponse = {};\n  \n  try {\n    if (item.body && typeof item.body === 'string') {\n      const parsed = JSON.parse(item.body);\n      aiResponse = parsed.choices?.[0]?.message?.content \n        ? JSON.parse(parsed.choices[0].message.content)\n        : {};\n    }\n  } catch (e) {\n    console.log('Error parsing AI response:', e);\n  }\n\n  return {\n    id: `${Date.now()}-${index}`,\n    originalTitle: item.title,\n    title: aiResponse.title || item.title,\n    description: aiResponse.metaDescription || '',\n    introduction: aiResponse.introduction || '',\n    content: aiResponse.content || item.cleanContent,\n    summary: aiResponse.summary || '',\n    keywords: aiResponse.keywords ? (Array.isArray(aiResponse.keywords) ? aiResponse.keywords : aiResponse.keywords.split(',')) : [],\n    source: item.source || 'Unknown',\n    link: item.link,\n    originalContent: item.cleanContent,\n    status: 'draft',\n    createdAt: new Date().toISOString()\n  };\n});"
+      },
+      "id": "Prepare_Draft",
+      "name": "Prepare Draft",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        1500,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:3001/api/drafts",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=`Bearer ${$env.ADMIN_TOKEN}`"
+            }
+          ]
+        },
+        "bodyParametersUi": "json",
+        "body": "=JSON.stringify(item)"
+      },
+      "id": "Save_to_Draft_API",
+      "name": "Save to Draft API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1750,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=`https://www.googleapis.com/blogger/v3/blogs/${$env.BLOGGER_BLOG_ID}/posts?key=${$env.BLOGGER_API_KEY}`",
+        "bodyParametersUi": "json",
+        "body": "={\n  \"kind\": \"blogger#post\",\n  \"title\": item.title,\n  \"content\": item.content,\n  \"labels\": item.keywords || [],\n  \"status\": \"DRAFT\"\n}"
+      },
+      "id": "Blogger_Publish",
+      "name": "Blogger Publish (Optional)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        2000,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:3001/api/logs",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": \"Bearer admin\"\n            }\n          ]\n        },\n        \"bodyParametersUi\": \"json\",\n        \"body\": \"={\n  \\\"level\\\": \\\"info\\\",\n  \\\"message\\\": `Processed ${items.length} articles - ${items.filter(i => i.status === 'draft').length} saved as drafts`,\n  \\\"details\\\": {\n    \\\"total\\\": items.length,\n    \\\"timestamp\\\": new Date().toISOString()\n  }\n}\"\n      },\n      \"id\": \"Log_Operation\",\n      \"name\": \"Log Operation\",\n      \"type\": \"n8n-nodes-base.httpRequest\",\n      \"typeVersion\": 4.1,\n      \"position\": [\n        2250,\n        300\n      ]\n    },\n    {\n      \"parameters\": {\n        \"method\": \"POST\",\n        \"url\": \"http://localhost:3000/api/webhook/news-update\",\n        \"bodyParametersUi\": \"json\",\n        \"body\": \"={\n  \\\"event\\\": \\\"news_processed\\\",\n  \\\"count\\\": items.length,\n  \\\"timestamp\\\": new Date().toISOString()\n}\"\n      },\n      \"id\": \"Webhook_Notification\",\n      \"name\": \"Webhook Notification (React)\",\n      \"type\": \"n8n-nodes-base.httpRequest\",\n      \"typeVersion\": 4.1,\n      \"position\": [\n        2500,\n        300\n      ]\n    }\n  ],\n  \"connections\": {\n    \"Scheduler\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Read_RSS_Feeds\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Read_RSS_Feeds\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Clean_HTML\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Clean_HTML\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Duplicate_Checker\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Duplicate_Checker\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"AI_Rewriting\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"AI_Rewriting\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Prepare_Draft\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Prepare_Draft\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Save_to_Draft_API\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Save_to_Draft_API\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Log_Operation\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Log_Operation\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Webhook_Notification\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    }\n  },\n  \"active\": true,\n  \"settings\": {\n    \"executionOrder\": \"v1\"\n  },\n  \"versionId\": \"0ce6e7c8-b48b-4ea9-94b8-4c85ad26dade\"\n}
