@@ -1,0 +1,652 @@
+{
+  "name": "Autoblogger Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "trigger-autoblogger",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300],
+      "webhookId": "autoblogger-trigger"
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.RSS_FEED_URL_1 }}",
+        "options": {}
+      },
+      "id": "rss-feed-1",
+      "name": "RSS Feed 1",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1,
+      "position": [450, 200]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.RSS_FEED_URL_2 }}",
+        "options": {}
+      },
+      "id": "rss-feed-2",
+      "name": "RSS Feed 2",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1,
+      "position": [450, 400]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.RSS_FEED_URL_3 }}",
+        "options": {}
+      },
+      "id": "rss-feed-3",
+      "name": "RSS Feed 3",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1,
+      "position": [450, 600]
+    },
+    {
+      "parameters": {},
+      "id": "merge-rss-feeds",
+      "name": "Merge RSS Feeds",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2,
+      "position": [650, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Clean HTML and extract text content\nconst items = $input.all();\nconst cleanedItems = [];\n\nfor (const item of items) {\n  const content = item.json.content || item.json.description || '';\n  \n  // Remove HTML tags\n  const cleanText = content\n    .replace(/<script[^>]*>.*?<\\/script>/gi, '')\n    .replace(/<style[^>]*>.*?<\\/style>/gi, '')\n    .replace(/<[^>]+>/g, ' ')\n    .replace(/\\s+/g, ' ')\n    .trim();\n  \n  // Decode HTML entities\n  const decodedText = cleanText\n    .replace(/&amp;/g, '&')\n    .replace(/&lt;/g, '<')\n    .replace(/&gt;/g, '>')\n    .replace(/&quot;/g, '\"')\n    .replace(/&#39;/g, \"'\");\n  \n  cleanedItems.push({\n    json: {\n      ...item.json,\n      cleanedContent: decodedText,\n      title: item.json.title || '',\n      link: item.json.link || '',\n      pubDate: item.json.pubDate || new Date().toISOString(),\n      guid: item.json.guid || item.json.link || ''\n    }\n  });\n}\n\nreturn cleanedItems;"
+      },
+      "id": "clean-html",
+      "name": "Clean HTML",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [850, 400]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "key": "={{ \"article_\" + $json.guid.replace(/[^a-zA-Z0-9]/g, \"_\") }}",
+        "dataStore": "={{ $env.N8N_DATASTORE_ID }}"
+      },
+      "id": "check-duplicate",
+      "name": "Check Duplicate",
+      "type": "n8n-nodes-base.n8nDatastore",
+      "typeVersion": 1,
+      "position": [1050, 400],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.error }}",
+              "operation": "exists"
+            }
+          ]
+        }
+      },
+      "id": "is-new-article",
+      "name": "Is New Article",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1250, 400]
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": "={{ $env.OPENAI_MODEL || \"gpt-4\" }}",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a professional blog writer. Rewrite the given article in an engaging, original way while maintaining the key information. Make it SEO-friendly and add relevant subheadings."
+            },
+            {
+              "role": "user",
+              "content": "=Title: {{ $json.title }}\\n\\nContent: {{ $json.cleanedContent }}"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.7,
+          "maxTokens": 2000
+        }
+      },
+      "id": "ai-rewrite",
+      "name": "AI Rewrite Content",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1,
+      "position": [1450, 300],
+      "credentials": {
+        "openAiApi": {
+          "id": "{{ $env.OPENAI_CREDENTIAL_ID }}",
+          "name": "OpenAI API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "image",
+        "operation": "create",
+        "prompt": "=Create a professional blog thumbnail image for an article titled: {{ $json.title }}. Style: modern, clean, eye-catching",
+        "size": "1024x1024",
+        "responseFormat": "url"
+      },
+      "id": "generate-thumbnail",
+      "name": "Generate Thumbnail",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1,
+      "position": [1450, 500],
+      "credentials": {
+        "openAiApi": {
+          "id": "{{ $env.OPENAI_CREDENTIAL_ID }}",
+          "name": "OpenAI API"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Combine rewritten content with thumbnail\nconst item = $input.item.json;\nconst rewrittenContent = $node[\"AI Rewrite Content\"].json.choices[0].message.content;\nconst thumbnailUrl = $node[\"Generate Thumbnail\"].json?.data?.[0]?.url || $env.DEFAULT_THUMBNAIL_URL || '';\n\nconst articleData = {\n  originalTitle: item.title,\n  originalLink: item.link,\n  guid: item.guid,\n  pubDate: item.pubDate,\n  rewrittenContent: rewrittenContent,\n  thumbnailUrl: thumbnailUrl,\n  status: 'draft',\n  createdAt: new Date().toISOString(),\n  articleKey: `article_${item.guid.replace(/[^a-zA-Z0-9]/g, \"_\")}`\n};\n\nreturn { json: articleData };"
+      },
+      "id": "combine-data",
+      "name": "Combine Article Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1650, 400]
+    },
+    {
+      "parameters": {
+        "operation": "set",
+        "key": "={{ $json.articleKey }}",
+        "value": "={{ JSON.stringify($json) }}",
+        "dataStore": "={{ $env.N8N_DATASTORE_ID }}"
+      },
+      "id": "save-draft",
+      "name": "Save Draft to DataStore",
+      "type": "n8n-nodes-base.n8nDatastore",
+      "typeVersion": 1,
+      "position": [1850, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $env.AUTO_PUBLISH }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "should-publish",
+      "name": "Should Auto-Publish",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [2050, 400]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "operation": "create",
+        "blogId": "={{ $env.BLOGGER_BLOG_ID }}",
+        "title": "={{ $json.originalTitle }}",
+        "content": "=<img src=\"{{ $json.thumbnailUrl }}\" alt=\"{{ $json.originalTitle }}\" style=\"max-width: 100%; height: auto;\"/>\\n\\n{{ $json.rewrittenContent }}\\n\\n<p><small>Original source: <a href=\"{{ $json.originalLink }}\">{{ $json.originalLink }}</a></small></p>",
+        "additionalFields": {
+          "labels": "autogenerated,rss"
+        }
+      },
+      "id": "publish-blogger",
+      "name": "Publish to Blogger",
+      "type": "n8n-nodes-base.blogger",
+      "typeVersion": 1,
+      "position": [2250, 300],
+      "credentials": {
+        "bloggerOAuth2Api": {
+          "id": "{{ $env.BLOGGER_CREDENTIAL_ID }}",
+          "name": "Blogger OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "set",
+        "key": "={{ $json.articleKey }}",
+        "value": "={{ JSON.stringify({ ...$json, status: 'published', publishedAt: new Date().toISOString(), bloggerPostId: $node['Publish to Blogger'].json.id }) }}",
+        "dataStore": "={{ $env.N8N_DATASTORE_ID }}"
+      },
+      "id": "update-status",
+      "name": "Update Published Status",
+      "type": "n8n-nodes-base.n8nDatastore",
+      "typeVersion": 1,
+      "position": [2450, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { success: true, message: 'Article processed successfully', articleKey: $json.articleKey, status: $json.status, publishedAt: $json.publishedAt || null } }}"
+      },
+      "id": "webhook-response-success",
+      "name": "Webhook Response Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [2650, 400]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { success: true, message: 'Article saved as draft', articleKey: $json.articleKey, status: 'draft' } }}"
+      },
+      "id": "webhook-response-draft",
+      "name": "Webhook Response Draft",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [2250, 500]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { success: false, message: 'Article already exists', guid: $json.guid } }}",
+        "responseCode": 409
+      },
+      "id": "webhook-response-duplicate",
+      "name": "Webhook Response Duplicate",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1450, 600]
+    },
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "articles/list",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-list-articles",
+      "name": "Webhook List Articles",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 800],
+      "webhookId": "list-articles"
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "dataStore": "={{ $env.N8N_DATASTORE_ID }}",
+        "limit": 100
+      },
+      "id": "get-all-articles",
+      "name": "Get All Articles",
+      "type": "n8n-nodes-base.n8nDatastore",
+      "typeVersion": 1,
+      "position": [450, 800]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse and filter articles\nconst items = $input.all();\nconst articles = [];\n\nfor (const item of items) {\n  try {\n    const articleData = JSON.parse(item.json.value);\n    articles.push(articleData);\n  } catch (error) {\n    // Skip invalid entries\n  }\n}\n\n// Sort by creation date (newest first)\narticles.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));\n\nreturn [{ json: { articles, count: articles.length } }];"
+      },
+      "id": "format-articles-list",
+      "name": "Format Articles List",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [650, 800]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}"
+      },
+      "id": "webhook-response-list",
+      "name": "Webhook Response List",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [850, 800]
+    },
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "articles/drafts",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-list-drafts",
+      "name": "Webhook List Drafts",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 1000],
+      "webhookId": "list-drafts"
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "dataStore": "={{ $env.N8N_DATASTORE_ID }}",
+        "limit": 100
+      },
+      "id": "get-all-drafts",
+      "name": "Get All Drafts",
+      "type": "n8n-nodes-base.n8nDatastore",
+      "typeVersion": 1,
+      "position": [450, 1000]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse and filter draft articles only\nconst items = $input.all();\nconst drafts = [];\n\nfor (const item of items) {\n  try {\n    const articleData = JSON.parse(item.json.value);\n    if (articleData.status === 'draft') {\n      drafts.push(articleData);\n    }\n  } catch (error) {\n    // Skip invalid entries\n  }\n}\n\n// Sort by creation date (newest first)\ndrafts.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));\n\nreturn [{ json: { drafts, count: drafts.length } }];"
+      },
+      "id": "format-drafts-list",
+      "name": "Format Drafts List",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [650, 1000]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}"
+      },
+      "id": "webhook-response-drafts",
+      "name": "Webhook Response Drafts",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [850, 1000]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Error logging and handling\nconst errorData = {\n  timestamp: new Date().toISOString(),\n  workflow: 'Autoblogger Pipeline',\n  error: $input.item.json.error || 'Unknown error',\n  node: $executionMode,\n  input: $input.item.json\n};\n\nconsole.error('Autoblogger Error:', errorData);\n\nreturn { json: errorData };"
+      },
+      "id": "error-handler",
+      "name": "Error Handler",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1450, 800],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { success: false, message: 'An error occurred processing the article', error: $json.error } }}",
+        "responseCode": 500
+      },
+      "id": "webhook-response-error",
+      "name": "Webhook Response Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1650, 800]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "RSS Feed 1",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "RSS Feed 2",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "RSS Feed 3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RSS Feed 1": {
+      "main": [
+        [
+          {
+            "node": "Merge RSS Feeds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RSS Feed 2": {
+      "main": [
+        [
+          {
+            "node": "Merge RSS Feeds",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "RSS Feed 3": {
+      "main": [
+        [
+          {
+            "node": "Merge RSS Feeds",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Merge RSS Feeds": {
+      "main": [
+        [
+          {
+            "node": "Clean HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean HTML": {
+      "main": [
+        [
+          {
+            "node": "Check Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Duplicate": {
+      "main": [
+        [
+          {
+            "node": "Is New Article",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is New Article": {
+      "main": [
+        [
+          {
+            "node": "AI Rewrite Content",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Generate Thumbnail",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Webhook Response Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Rewrite Content": {
+      "main": [
+        [
+          {
+            "node": "Combine Article Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Thumbnail": {
+      "main": [
+        [
+          {
+            "node": "Combine Article Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Combine Article Data": {
+      "main": [
+        [
+          {
+            "node": "Save Draft to DataStore",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Draft to DataStore": {
+      "main": [
+        [
+          {
+            "node": "Should Auto-Publish",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Auto-Publish": {
+      "main": [
+        [
+          {
+            "node": "Publish to Blogger",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Webhook Response Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Publish to Blogger": {
+      "main": [
+        [
+          {
+            "node": "Update Published Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Published Status": {
+      "main": [
+        [
+          {
+            "node": "Webhook Response Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook List Articles": {
+      "main": [
+        [
+          {
+            "node": "Get All Articles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get All Articles": {
+      "main": [
+        [
+          {
+            "node": "Format Articles List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Articles List": {
+      "main": [
+        [
+          {
+            "node": "Webhook Response List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook List Drafts": {
+      "main": [
+        [
+          {
+            "node": "Get All Drafts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get All Drafts": {
+      "main": [
+        [
+          {
+            "node": "Format Drafts List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Drafts List": {
+      "main": [
+        [
+          {
+            "node": "Webhook Response Drafts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 0,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "1"
+}
